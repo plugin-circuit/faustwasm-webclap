@@ -9,7 +9,8 @@
 //! allocates nothing and calls nothing of the system.
 //!   main -> audio: a load (a state, a preset) as a whole; what the page did and the notes it played, a queue each of one
 //!                  writer and one reader; the releases that found it full, counted a key
-//!   audio -> main: each param's value and modulation (Values, written by the audio side only); the transport
+//!   audio -> main: each param's value and modulation (Values, written by the audio side only); the transport; the
+//!                  output's levels and waveform (scope.rs)
 //! CLAP calls init, activate, deactivate, destroy and an inactive plugin's flush while nothing processes: they are the
 //! audio side's here, whichever thread they come on.
 
@@ -36,6 +37,8 @@ pub(crate) struct Front {
     /** The load written last: its number, and its buffer of the two. */
     load: i32,
     buffer: usize,
+    /** The answer to the page's question for the sound (tell_sound). */
+    told_sound: &'static mut [u8],
     shared: &'static Shared,
 }
 struct Slot {
@@ -84,6 +87,7 @@ pub(crate) struct Shared {
     load: AtomicU32,
     /** The number of the last load the audio side has applied. */
     loaded: AtomicI32,
+    pub(crate) scope: Scope,
 }
 /** A queued value that is taken, or behind a preset: no number (a NaN) the page's messages hold. */
 const TAKEN: u64 = u64::MAX;
@@ -102,15 +106,21 @@ pub(crate) unsafe fn make_front(host: *const clap_host, values: Values, mods: Va
     let shared = zeroed::<Shared>(1).map(|s| s.as_mut_ptr());
     let load = || Some(Load { number: AtomicI32::new(0), given: &*(zeroed::<u8>(n)? as *mut [u8] as *const [AtomicU8]), values: Values::new(n)? });
     let (Some(shared), Some(a), Some(b), false) = (shared, load(), load(), handle.is_null()) else { return None };
+    let scope = Scope::new()?;
+    let told_sound = zeroed::<u8>(scope.told())?;
     ptr::addr_of_mut!((*shared).loads).write([a, b]);
+    ptr::addr_of_mut!((*shared).scope).write(scope);
     handle.write(Handle {
         plugin: PLUGIN_FNS,
-        front: Front { host, values, mods, told, gui_w: 0, gui_h: 0, page_held: [0; 2], load: 0, buffer: 0, shared: &*shared },
+        front: Front { host, values, mods, told, gui_w: 0, gui_h: 0, page_held: [0; 2], load: 0, buffer: 0, told_sound, shared: &*shared },
     });
     Some(handle.cast())
 }
 pub(crate) unsafe fn shared_of(handle: *mut c_void) -> &'static Shared {
     (*(handle as *mut Handle)).front.shared
+}
+pub(crate) unsafe fn scope_of(s: &mut Front) -> (&'static Scope, &mut [u8]) {
+    (&s.shared.scope, &mut *s.told_sound)
 }
 pub(crate) unsafe fn plugin_of(at: *mut Inst) -> *const clap_plugin {
     let handle = (*at).handle as *mut Handle;
@@ -121,6 +131,8 @@ pub(crate) unsafe fn plugin_of(at: *mut Inst) -> *const clap_plugin {
 pub(crate) unsafe fn free_inst(p: *const clap_plugin) {
     let f = front(p);
     free(f.told.as_mut_ptr().cast());
+    free(f.told_sound.as_mut_ptr().cast());
+    free(f.shared.scope.memory());
     for l in &f.shared.loads {
         free(l.given.as_ptr() as *mut c_void);
         free(l.values.memory());

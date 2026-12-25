@@ -198,6 +198,8 @@ pub(crate) unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *
             c += 1;
         }
         b.constant_mask = constant;
+        #[cfg(feature = "threads")]
+        s.shared.scope.hear(&mut s.listens, b, frames);
     }
     // the notes the bargraphs send (a note effect's), after what MIDI moved at the same last sample: the events in time order
     send_notes(s, pr.out_events, frames.saturating_sub(1) as u32);

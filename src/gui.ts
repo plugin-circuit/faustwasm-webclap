@@ -12,10 +12,11 @@
  *   const plugin = await connect();
  *   plugin.host;                           // the host's own name: a page may look at home in it
  *   plugin.onState((state) => …);          // every picture: the params' values (the bargraphs' too), the transport
+ *   plugin.onSound((sound) => …);          // every picture: the output's levels and waveform (a threaded plugin's)
  *   plugin.begin('filter/cutoff'); plugin.set('filter/cutoff', 1200); plugin.end('filter/cutoff');   // a hand on a control
  *   plugin.note(60, 0.8); plugin.release(60);   // a key on screen: played by the plugin as a host's note is
  *
- * The messages are the adapter's (adapter/src/page.rs, webview_receive and tell_page); they travel as clap.webview/3 has
+ * The messages are the adapter's (adapter/src/page.rs, webview_receive and tell_page; scope.rs, tell_sound); they travel as clap.webview/3 has
  * them — to the plugin by `window.parent.postMessage`, from it as a `message` event, each an ArrayBuffer.
  */
 
@@ -102,6 +103,14 @@ export interface PluginState {
   /** Each bargraph's value as the last block left it, in the description's order (none without a description). */
   bargraphs: number[];
 }
+/** What the plugin gives the host, as its page draws it. */
+export interface PluginSound {
+  sampleRate: number;
+  /** The peaks left and right (1: full scale) since the last answer; a mono plugin's both the same. */
+  levels: [number, number];
+  /** The newest samples, the oldest of them first: the mean of the output's channels. Empty: a plugin without an audio output. */
+  wave: Float32Array<ArrayBuffer>;
+}
 
 const VALUE = 5;
 const GESTURE_BEGIN = 7;
@@ -169,6 +178,11 @@ export function releaseMessage(key: number): Uint8Array<ArrayBuffer> {
 export function hostMessage(): Uint8Array<ArrayBuffer> {
   return new Uint8Array([2]);
 }
+/** The message that asks how the plugin sounds. Only a threaded one answers (the others drop it, with a warning in the
+ *  host's log): `PluginGui.onSound` stops asking them. */
+export function soundMessage(): Uint8Array<ArrayBuffer> {
+  return new Uint8Array([12]);
+}
 /** The host's name read from the plugin's answer; null when the bytes are no such answer. */
 export function readHost(bytes: ArrayBuffer | ArrayBufferView): string | null {
   const b = ArrayBuffer.isView(bytes) ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : new Uint8Array(bytes);
@@ -200,6 +214,20 @@ export function readState(bytes: ArrayBuffer | ArrayBufferView, description?: Pi
   };
 }
 
+/** The plugin's sound read from its answer; null when the bytes are no such answer. */
+export function readSound(bytes: ArrayBuffer | ArrayBufferView): PluginSound | null {
+  const d = ArrayBuffer.isView(bytes) ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength) : new DataView(bytes);
+  if (d.byteLength < 24 || d.getUint8(0) !== 12) return null;
+  const samples = d.getUint32(4, true);
+  if (d.byteLength < 24 + samples * 4) return null;
+  const wave = new Float32Array(samples);
+  for (let i = 0; i < samples; i++) wave[i] = d.getFloat32(24 + i * 4, true);
+  return { sampleRate: d.getFloat64(8, true), levels: [d.getFloat32(16, true), d.getFloat32(20, true)], wave };
+}
+
+/** The questions for its sound a plugin may leave unanswered before it is asked no more. */
+const UNHEARD = 30;
+
 /** A param named by its description, its id or its Faust path. */
 export type ParamRef = ParamDescription | number | string;
 
@@ -212,6 +240,9 @@ export class PluginGui {
   state: PluginState | null = null;
   private toldHost: (() => void) | null = null;
   private readonly listeners = new Set<(state: PluginState) => void>();
+  private readonly soundListeners = new Set<(sound: PluginSound) => void>();
+  /** The answers to askMessage since it was first asked for its sound without an answer to that; -1: it answers. */
+  private unheard = 0;
   /** The keys this page holds: let go when it closes or leaves (pagehide), so none hangs. */
   private readonly held = new Set<number>();
   private readonly onLeave = () => this.releaseAll();
@@ -225,8 +256,16 @@ export class PluginGui {
       this.toldHost?.();
       return;
     }
+    const sound = readSound(data);
+    if (sound) {
+      this.unheard = -1;
+      for (const fn of this.soundListeners) fn(sound);
+      return;
+    }
     const state = readState(data, this.description);
     if (!state) return;
+    // (counted by its other answers, not by time: a host that is slow to begin has the page wait, not give up)
+    if (this.unheard >= 0 && this.soundListeners.size > 0) this.unheard++;
     this.state = state;
     for (const fn of this.listeners) fn(state);
   };
@@ -239,6 +278,7 @@ export class PluginGui {
     window.addEventListener('pagehide', this.onLeave);
     const ask = () => {
       this.post(askMessage());
+      if (this.soundListeners.size > 0 && this.unheard < UNHEARD) this.post(soundMessage());
       this.frame = requestAnimationFrame(ask);
     };
     ask();
@@ -307,6 +347,13 @@ export class PluginGui {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
   }
+  /** `fn` with the output's levels and waveform, once a picture; what it returns ends it. The plugin is asked only while
+   *  someone listens - and no more once it has left the question unanswered (a single-threaded plugin, one built before
+   *  there was the question): then `fn` is never called. */
+  onSound(fn: (sound: PluginSound) => void): () => void {
+    this.soundListeners.add(fn);
+    return () => this.soundListeners.delete(fn);
+  }
   /** The page leaves: no more questions, no more answers. */
   close(): void {
     this.releaseAll();
@@ -314,6 +361,7 @@ export class PluginGui {
     window.removeEventListener('message', this.onMessage);
     window.removeEventListener('pagehide', this.onLeave);
     this.listeners.clear();
+    this.soundListeners.clear();
   }
 }
 

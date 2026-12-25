@@ -46,7 +46,7 @@ With the threaded adapters beside the two (`threads: { single, double }`, from `
 module while the main thread reads texts, loads a state or talks to its page. It imports its memory (`env.memory`,
 shared, at most 1 GiB) and a few WASI functions, and exports `_initialize`, wasi-libc's `wasi_thread_start` and the
 `wclap_thread_*` functions a second instance is attached with (`adapter/src/two_threads.rs`); a host without threads
-runs it on one. It sounds the same, is about 14 kB larger, and carries `threadsNotices` instead of `notices` (`…/notices`): wasi-libc is in it.
+runs it on one. It sounds the same, is about 15 kB larger, and carries `threadsNotices` instead of `notices` (`…/notices`): wasi-libc is in it.
 
 ## What a plugin has
 
@@ -216,6 +216,7 @@ plugin.onState((state) => {
   state.bargraphs; // each bargraph's value
   state.playing, state.tempo, state.beat; // the host's transport
 });
+plugin.onSound(({ levels, wave }) => {}); // a threaded plugin's output: its peaks left and right, its newest 2048 samples (never called by another)
 plugin.begin('filter/cutoff'); // a hand takes a control (by its description, id, path or label) …
 plugin.set('filter/cutoff', 1200);
 plugin.end('filter/cutoff'); // … and lets go: the host records automation between the two
@@ -226,7 +227,7 @@ plugin.release(60);   // … and lets it go (CLAP leaves a GUI's notes to the pl
 
 The plugin tells its page the host's own name (`plugin.host`), so the page can look at home where it is shown.
 The page's address is a `file:` URI under the bundle's path the host gave at init, as `clap.webview/3` asks; the
-messages themselves are described at `webview_receive` and `tell_page` in `adapter/src/page.rs`. A page that draws
+messages themselves are described at `webview_receive` and `tell_page` in `adapter/src/page.rs`, and in `scope.rs`. A page that draws
 with canvas, WebGL or a framework is as welcome as one of sliders.
 
 ## In the browser

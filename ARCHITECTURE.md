@@ -54,6 +54,7 @@ Rust is needed to make a plugin. Its modules (`adapter/src/`), one each:
 | `clap.rs` | CLAP's C ABI, the part used (structs as the headers declare them) |
 | `state.rs` | one instance (`Inst`): its voices, values, buffers, what the page did |
 | `one_thread.rs`, `two_threads.rs` | what the main thread's calls and the audio thread's both touch: plain fields, or (the cargo feature `threads`) atomics, queues and the thread exports |
+| `scope.rs` | the output's levels and waveform for the page (the threaded build) |
 | `samples.rs`, `notes.rs`, `midi.rs`, `sound.rs`, `transport.rs` | soundfiles; voices (faustwasm's poly-dsp); MIDI onto controls; process; the host's transport onto the sync controls |
 | `ports.rs`, `params.rs`, `save.rs`, `info.rs`, `remote_controls.rs` | the extensions: audio and note ports (a note effect's output: `midi.rs` send_notes); params; state; latency, tail, voice-info, note-name; remote controls |
 | `gui.rs`, `page.rs` | the page: clap.gui (webview, resizable) and clap.webview/3; what the page is told and asks |
@@ -69,7 +70,8 @@ side on its own.
 - *Main to audio.* A state or a preset is written into one of two buffers and taken whole at the next block's (or flush's) start;
   the main side reads and saves its values from the moment it is loaded. What the page did and its notes are a queue each
   of one writer and one reader; a release that finds it full is counted, by its key.
-- *Audio to main.* Every param's value (a bargraph's too), its modulation and the transport, an atomic each.
+- *Audio to main.* Every param's value (a bargraph's too), its modulation and the transport, an atomic each; while a page asks,
+  the output's last samples in a ring of atomics and its peaks (`scope.rs`).
 - *The data once.* wasm-ld makes the adapter's data passive, copied by a start function behind an atomic flag; `samples.ts` adds
   the tables and the samples the same way. The Faust modules have no data and may have no mutable global (`merge.ts`).
 - *The tail* is measured on the single-threaded build of the same patch.

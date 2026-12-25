@@ -90,6 +90,9 @@ pub(crate) struct Inst {
     /** The page's releases that found its queue full, taken and not yet played, how many of each key. */
     #[cfg(feature = "threads")]
     pub(crate) page_due: [u32; 128],
+    /** The frames the output is still kept for the page (scope.rs). */
+    #[cfg(feature = "threads")]
+    pub(crate) listens: f64,
     pub(crate) voices: [Voice; MAX_VOICES],
     pub(crate) effect: u32,
     /** Each param's value (as many as the patch has: `params()`, on the heap — `zeroed`). */

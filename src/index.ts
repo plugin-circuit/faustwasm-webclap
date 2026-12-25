@@ -16,7 +16,7 @@ export { parsePresets, presetsFileOf, presetsText, presetValue, type PluginPrese
 export { menuOf, isHidden, midiBits, midiCcOf, scaleOf, SYNC_BITS, type FaustControlMeta } from './plugin.js';
 export { partBetween, positionOf, valueAt, valueBetween, valueMovedBy, type ControlScale } from './scale.js';
 export { decimalsOf, numberText, valueTextOf } from './text.js';
-export { PluginGui, askMessage, connect, gestureMessage, hostMessage, readHost, readState, valueMessage, type BargraphDescription, type ParamDescription, type ParamRef, type PluginDescription, type PluginState } from './gui.js';
+export { PluginGui, askMessage, connect, gestureMessage, hostMessage, readHost, readSound, readState, soundMessage, valueMessage, type BargraphDescription, type ParamDescription, type ParamRef, type PluginDescription, type PluginSound, type PluginState } from './gui.js';
 export { compilePlugin, definesEffect, faustParts, namedAs, namedSource, voicesOf, wrapOf, type Compiler, type Wrap, type Faustwasm, type GuiSizeOf, type Sounds } from './compile.js';
 export { declaredOf, paramIdOf, type Declared } from './plugin.js';
 export { librariesUsed, libraryNotices, toCheck } from './libraries.js';

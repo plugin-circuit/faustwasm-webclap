@@ -57,6 +57,8 @@ pub(crate) unsafe extern "C" fn factory_create(_f: *const clap_plugin_factory, h
         shared: shared_of(handle),
         #[cfg(feature = "threads")]
         page_due: [0; 128],
+        #[cfg(feature = "threads")]
+        listens: 0.0,
         voices: [SILENT; MAX_VOICES],
         effect: 0,
         values,

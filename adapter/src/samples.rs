@@ -119,6 +119,8 @@ unsafe fn give_soundfiles(dsp: u32, effect: bool) {
 
 pub(crate) unsafe fn start(s: &mut Inst, sample_rate: i32, fresh: bool) {
     s.quiet_for = 0.0;
+    #[cfg(feature = "threads")]
+    s.shared.scope.begin(s.sample_rate);
     let mut v = 0;
     while v < voices() {
         voice_init(s.voices[v].dsp, sample_rate);

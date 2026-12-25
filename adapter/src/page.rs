@@ -68,7 +68,7 @@ pub(crate) unsafe fn tell_page(s: &mut Front) -> bool {
  *  process or flush, where the host hears of it too. And 9 [preset u32]: one of its own presets, loaded at once as the
  *  host's preset-load loads it (its preset bar — a host that never asks for its presets has them so too). And a note the
  *  page plays: 10 [key u32][velocity f64] on, 11 [key u32] off — not CLAP's event numbers (0 and 1): 0 is taken; played
- *  at the next process (page_note). */
+ *  at the next process (page_note). The threaded build: 12, how it sounds (answered at once: tell_sound). */
 pub(crate) unsafe extern "C" fn webview_receive(p: *const clap_plugin, buffer: *const c_void, size: u32) -> bool {
     let s = front(p);
     let b = buffer as *const u8;
@@ -77,6 +77,10 @@ pub(crate) unsafe extern "C" fn webview_receive(p: *const clap_plugin, buffer: *
     }
     if !b.is_null() && size >= 1 && *b == 2 {
         return tell_host(s);
+    }
+    #[cfg(feature = "threads")]
+    if !b.is_null() && size >= 1 && *b == 12 {
+        return tell_sound(s);
     }
     if !b.is_null() && size >= 5 && *b == 9 {
         let k = u32::from_le_bytes([*b.add(1), *b.add(2), *b.add(3), *b.add(4)]) as usize;

@@ -6,12 +6,12 @@
 // A plugin's page and the plugin understand each other: the page's messages (src/gui.ts) given to the built plugin as a
 // host hands them over, the plugin's answer read by the page's own reader — and plugin.json names what the plugin has.
 
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { faustParts } from '../src/compile.js';
 import { ClapHost } from '@faustwave/webclap-host';
 import { faustTools } from './faust.js';
 import { pluginDescription, pluginModule, type PluginInfo } from '../src/plugin.js';
-import { askMessage, gestureMessage, hostMessage, noteMessage, readHost, readState, releaseMessage, resizeMessage, valueMessage, type PluginDescription } from '../src/gui.js';
+import { PluginGui, askMessage, gestureMessage, hostMessage, noteMessage, readHost, readState, releaseMessage, resizeMessage, valueMessage, type PluginDescription } from '../src/gui.js';
 
 const SOURCE = `declare options "[nvoices:2]";
 import("stdfaust.lib");
@@ -281,5 +281,72 @@ describe("a plugin's page", () => {
   it("a patch that hears one MIDI channel: the page's notes are played on it", () => {
     expect(onThree.fromPage(noteMessage(57, 0.8))).toBe(true);
     expect(loudest(onThree, 2)).toBeGreaterThan(0.05);
+  });
+});
+
+describe('a page that listens to the sound', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  /** The page's side in a window of its own; `answers`: what the plugin says to each kind of message. */
+  function page(answers: Record<number, Uint8Array<ArrayBuffer> | undefined>) {
+    const window = new EventTarget();
+    let next: (() => void) | null = null;
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('requestAnimationFrame', (fn: () => void) => ((next = fn), 1));
+    vi.stubGlobal('cancelAnimationFrame', () => (next = null));
+    const asked: number[] = [];
+    const queue: Uint8Array<ArrayBuffer>[] = [];
+    const gui = new PluginGui(description, (m) => (asked.push(m[0]), queue.push(m)));
+    return {
+      gui,
+      sounds: () => asked.filter((k) => k === 12).length,
+      pictures(n: number, answer = true) {
+        for (; n--; next?.())
+          for (const m of answer ? queue.splice(0) : []) if (answers[m[0]]) window.dispatchEvent(new MessageEvent('message', { data: answers[m[0]]!.buffer }));
+      },
+    };
+  }
+  const state = new Uint8Array(24);
+  state[0] = 1;
+  const sound = new Uint8Array(24 + 8);
+  sound[0] = 12;
+  const d = new DataView(sound.buffer);
+  d.setUint32(4, 2, true);
+  d.setFloat64(8, 44100, true);
+  [0.5, 0.25, -1, 0.75].forEach((x, i) => d.setFloat32(16 + 4 * i, x, true));
+
+  it('asks with every picture while someone listens, and only then', () => {
+    const p = page({ 0: state, 12: sound });
+    p.pictures(50);
+    expect(p.sounds()).toBe(0);
+    const heard: unknown[] = [];
+    const end = p.gui.onSound((s) => heard.push(s));
+    p.pictures(101);
+    expect(p.sounds()).toBe(101);
+    expect(heard).toHaveLength(100);
+    expect(heard[0]).toEqual({ sampleRate: 44100, levels: [0.5, 0.25], wave: new Float32Array([-1, 0.75]) });
+    end();
+    p.pictures(20);
+    expect(p.sounds()).toBe(101);
+    p.gui.close();
+  });
+  it('gives up on a plugin that answers everything else - not on a host that is slow to begin', () => {
+    const p = page({ 0: state });
+    const never = vi.fn();
+    p.gui.onSound(never)();
+    p.gui.onSound(never);
+    p.pictures(500);
+    expect(p.sounds()).toBeLessThanOrEqual(32);
+    p.gui.onSound(never);
+    p.pictures(500);
+    expect(p.sounds()).toBeLessThanOrEqual(32);
+    expect(never).not.toHaveBeenCalled();
+    p.gui.close();
+    const slow = page({ 0: state, 12: sound });
+    const heard = vi.fn();
+    slow.gui.onSound(heard);
+    slow.pictures(200, false);
+    slow.pictures(10);
+    expect(heard.mock.calls.length).toBeGreaterThan(200);
+    slow.gui.close();
   });
 });

@@ -48,6 +48,10 @@ pub(crate) use state::*;
 #[cfg_attr(not(feature = "threads"), path = "one_thread.rs")]
 mod sides;
 pub(crate) use sides::*;
+#[cfg(feature = "threads")]
+mod scope;
+#[cfg(feature = "threads")]
+pub(crate) use scope::*;
 mod samples;
 pub(crate) use samples::*;
 mod notes;
