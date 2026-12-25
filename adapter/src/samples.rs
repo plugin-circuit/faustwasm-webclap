@@ -136,9 +136,9 @@ pub(crate) unsafe fn start(s: &mut Inst, sample_rate: i32, fresh: bool) {
         // (a bargraph is the patch's: fresh, it stands at its low end — an instrument's own key there at velocity 0, so
         // the first value its sequencer gives it strikes)
         if fresh && is_output(i) {
-            s.values[i] = cfg_f64(param(i) + 8);
+            s.values.set(i, cfg_f64(param(i) + 8));
         }
-        apply(s, i, if fresh { default_of(i) } else { s.values[i] });
+        apply(s, i, if fresh { default_of(i) } else { s.values.get(i) });
         i += 1;
     }
 }
@@ -150,18 +150,18 @@ pub(crate) unsafe extern "C" fn plugin_init(p: *const clap_plugin) -> bool {
     while v < voices() {
         s.voices[v].dsp = malloc(size) as u32;
         if s.voices[v].dsp == 0 {
-            say(s, LOG_ERROR, b"faustwasm-webclap: init: no memory for a voice (the module's memory maximum is reached)\0");
+            say(front(p), LOG_ERROR, b"faustwasm-webclap: init: no memory for a voice (the module's memory maximum is reached)\0");
             return false;
         }
         v += 1;
     }
     s.effect = malloc(cfg_u32(16) as usize) as u32;
     if s.effect == 0 {
-        say(s, LOG_ERROR, b"faustwasm-webclap: init: no memory for the effect (the module's memory maximum is reached)\0");
+        say(front(p), LOG_ERROR, b"faustwasm-webclap: init: no memory for the effect (the module's memory maximum is reached)\0");
         return false;
     }
     if !make_soundfiles() {
-        say(s, LOG_ERROR, b"faustwasm-webclap: init: no memory for the samples (the module's memory maximum is reached)\0");
+        say(front(p), LOG_ERROR, b"faustwasm-webclap: init: no memory for the samples (the module's memory maximum is reached)\0");
         return false;
     }
     s.has_clock = sync_controls(s, SYNC_CLOCK, None);
@@ -172,6 +172,7 @@ pub(crate) unsafe extern "C" fn plugin_init(p: *const clap_plugin) -> bool {
 }
 pub(crate) unsafe extern "C" fn plugin_activate(p: *const clap_plugin, sample_rate: f64, _min: u32, max: u32) -> bool {
     let s = inst(p);
+    take_load(s);
     s.sample_rate = sample_rate;
     if max as usize > s.max_frames {
         s.max_frames = max as usize;
@@ -188,7 +189,7 @@ pub(crate) unsafe extern "C" fn plugin_activate(p: *const clap_plugin, sample_ra
             if s.in_[c] == 0 || s.temp[c] == 0 || s.mix[c] == 0 || s.out[c] == 0 {
                 // (the memory's maximum reached: a later activate makes them again)
                 s.max_frames = 0;
-                say(s, LOG_ERROR, b"faustwasm-webclap: activate: no memory for the audio buffers (the module's memory maximum is reached; fewer frames may fit)\0");
+                say(front(p), LOG_ERROR, b"faustwasm-webclap: activate: no memory for the audio buffers (the module's memory maximum is reached; fewer frames may fit)\0");
                 return false;
             }
             c += 1;
@@ -215,10 +216,10 @@ pub(crate) unsafe extern "C" fn plugin_destroy(p: *const clap_plugin) {
         }
         c += 1;
     }
-    for a in [s.values.as_mut_ptr().cast(), s.mods.as_mut_ptr().cast(), s.moved.as_mut_ptr().cast(), s.told.as_mut_ptr().cast::<c_void>()] {
+    for a in [s.values.memory(), s.mods.memory(), s.moved.as_mut_ptr().cast()] {
         free(a);
     }
-    free(p as *mut c_void);
+    free_inst(p);
 }
 pub(crate) unsafe extern "C" fn plugin_true(_p: *const clap_plugin) -> bool {
     true
@@ -232,6 +233,7 @@ pub(crate) unsafe extern "C" fn plugin_true(_p: *const clap_plugin) -> bool {
  *  counter where it was (26.11.). */
 pub(crate) unsafe extern "C" fn plugin_reset(p: *const clap_plugin) {
     let s = inst(p);
+    take_load(s);
     // (the controls the transport plays are this adapter's, not the host's: back where a new instance has them — and a
     // `[midi:key N]` held: in a patch without voices that control is the voice, and a reset kills the voices; no
     // note-off follows a reset to let it go. `[midi:keyon]`/`[midi:keyoff]` hold a velocity, not a sounding key.)
@@ -239,7 +241,7 @@ pub(crate) unsafe extern "C" fn plugin_reset(p: *const clap_plugin) {
     // back at the bargraph's low end, MIDI 0. A note effect's were sent: sent again they would be twice)
     for &i in index().outs {
         if instrument() && sent_key(i as usize).is_some() {
-            s.values[i as usize] = cfg_f64(param(i as usize) + 8);
+            s.values.set(i as usize, cfg_f64(param(i as usize) + 8));
         }
     }
     let mut i = 0;
@@ -247,7 +249,7 @@ pub(crate) unsafe extern "C" fn plugin_reset(p: *const clap_plugin) {
         let flags = heard_flags(i);
         let held_key = (flags >> 24) & 3 == KEY && (flags >> 8) & 0xFF != 0;
         if flags & (SYNC_START | SYNC_STOP | SYNC_CLOCK | SYNC_SONGPOS) != 0 || held_key {
-            s.values[i] = cfg_f64(param(i) + 24);
+            s.values.set(i, cfg_f64(param(i) + 24));
         }
         i += 1;
     }
@@ -256,9 +258,7 @@ pub(crate) unsafe extern "C" fn plugin_reset(p: *const clap_plugin) {
     s.clock_wait = 0.0;
     s.clock_state = false;
     s.effect_changes_n = 0;
-    s.page_notes_n = 0;
-    s.page_held = [0; 2];
-    s.page_offs = [0; 2];
+    forget_page_notes(s);
     s.in_voices = false;
     s.voices_at = 0;
     s.samples = 0.0;
@@ -267,4 +267,5 @@ pub(crate) unsafe extern "C" fn plugin_reset(p: *const clap_plugin) {
     s.pos_known = false;
     s.next_tick = 0.0;
     s.moved.fill(0);
+    share_transport(s);
 }

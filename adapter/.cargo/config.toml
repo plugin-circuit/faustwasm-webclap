@@ -3,3 +3,7 @@ target = "wasm32-unknown-unknown"
 
 [target.wasm32-unknown-unknown]
 rustflags = ["-C", "link-arg=--export-table", "-C", "link-arg=--growable-table"]
+
+# (the threaded build: scripts/build-adapter.mjs)
+[target.wasm32-wasip1-threads]
+rustflags = ["-C", "link-arg=--export-table", "-C", "link-arg=--growable-table", "-C", "link-arg=--export=malloc", "-C", "link-arg=--export=free"]

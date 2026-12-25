@@ -13,6 +13,9 @@ path = "src/lib.rs"
 [features]
 # the Faust modules in single precision (f32), Faust's default; without it double (-double)
 single = []
+# a host runs `process` on a second instance of the module while the main thread calls the first (wasm32-wasip1-threads);
+# without it one thread plays both
+threads = []
 
 [dependencies]
 libm = "0.2"

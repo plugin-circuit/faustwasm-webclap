@@ -10,7 +10,7 @@
  * export) takes it as it is.
  */
 
-import { pluginModule, soundfilesOf, withTail, type FaustJson, type FaustPart, type PluginInfo } from './plugin.js';
+import { adapterIsThreaded, pluginModule, soundfilesOf, withTail, type FaustJson, type FaustPart, type PluginInfo } from './plugin.js';
 import type { PluginSample } from './samples.js';
 import { measureTail } from './tail.js';
 
@@ -43,15 +43,18 @@ export function samplesFor(faust: FaustJson, sounds: Sounds, effect?: FaustJson)
 /** The plugin of `faust` and `effect` as `info` names it, its `samples` in it, its tail measured (`silent`: it went
  *  quiet within the measure). Its memory declares no maximum: it grows as its instances need — a module's own memory,
  *  which no host gives a ceiling to (the advice to declare one, wclap-host-js's "Plug-in memory", is for an imported
- *  memory a host makes). */
+ *  memory a host makes). `threads`, the threaded adapter of the same precision: the plugin is made with it instead - its
+ *  tail measured on the other one's, which plays the same on one thread. */
 export async function buildPlugin(
   adapter: Uint8Array,
   faust: FaustPart,
   effect: FaustPart,
   info: PluginInfo,
   samples: PluginSample[] = [],
+  threads?: Uint8Array,
 ): Promise<{ module: Uint8Array<ArrayBuffer>; tail: number; silent: boolean }> {
+  if (threads && !adapterIsThreaded(threads)) throw new Error('the adapter given for threads is not a threaded one (faustwasm-webclap-threads.wasm, faustwasm-webclap-threads-double.wasm)');
   const built = pluginModule(adapter, faust, effect, info, samples);
   const { seconds, silent } = await measureTail(built);
-  return { module: withTail(built, seconds), tail: seconds, silent };
+  return { module: withTail(threads ? pluginModule(threads, faust, effect, info, samples) : built, seconds), tail: seconds, silent };
 }

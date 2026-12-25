@@ -17,6 +17,8 @@
 //! patch's MIDI sync controls.
 #![no_std]
 #![allow(non_camel_case_types, static_mut_refs)]
+// (wclap_thread_attach is assembly: two_threads.rs - scripts/build-adapter.mjs lets this crate have it)
+#![cfg_attr(feature = "threads", feature(asm_experimental_arch))]
 
 pub(crate) use core::ffi::{c_char, c_void};
 pub(crate) use core::ptr;
@@ -33,12 +35,19 @@ pub(crate) use faust::*;
 mod maths;
 mod config;
 pub(crate) use config::*;
+// (the threaded build has wasi-libc's malloc: both threads may call it)
+#[cfg(not(feature = "threads"))]
 mod alloc;
+#[cfg(not(feature = "threads"))]
 pub(crate) use alloc::*;
 mod clap;
 pub(crate) use clap::*;
 mod state;
 pub(crate) use state::*;
+#[cfg_attr(feature = "threads", path = "two_threads.rs")]
+#[cfg_attr(not(feature = "threads"), path = "one_thread.rs")]
+mod sides;
+pub(crate) use sides::*;
 mod samples;
 pub(crate) use samples::*;
 mod notes;

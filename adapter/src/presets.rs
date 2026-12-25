@@ -216,7 +216,7 @@ pub(crate) static PRESET_FACTORY: clap_preset_discovery_factory = clap_preset_di
 /** clap.preset-load: one of its own presets (in the plugin, by its number) — its values set as a state's are, the host
  *  told (rescan, then loaded); anything else is said to the host and refused. */
 pub(crate) unsafe extern "C" fn preset_load(p: *const clap_plugin, kind: u32, location: *const c_char, key: *const c_char) -> bool {
-    let s = inst(p);
+    let s = front(p);
     let host = if s.host.is_null() { ptr::null() } else { ((*s.host).get_extension)(s.host, b"clap.preset-load/2\0".as_ptr().cast()) as *const clap_host_preset_load };
     let k = if kind == LOCATION_PLUGIN && location.is_null() { preset_of(key) } else { None };
     let Some(k) = k else {
@@ -233,7 +233,7 @@ pub(crate) unsafe extern "C" fn preset_load(p: *const clap_plugin, kind: u32, lo
 }
 /** One of its own presets loaded, by its number — for the host's preset-load and its page's preset bar alike: its values
  *  set as a state's are, the host told every value may have changed (rescan). */
-pub(crate) unsafe fn load_preset(s: &mut Inst, k: usize) {
+pub(crate) unsafe fn load_preset(s: &mut Front, k: usize) {
     set_preset(s, k);
     rescan_values(s);
 }
@@ -256,18 +256,20 @@ pub(crate) unsafe fn default_of(i: usize) -> f64 {
     if at != 0 && !is_output(i) && preset_sets(i) { cfg_f64(at + i * 8) } else { cfg_f64(param(i) + 24) }
 }
 /** A preset's values set, the host not told (load_preset tells it). */
-pub(crate) unsafe fn set_preset(s: &mut Inst, k: usize) {
+pub(crate) unsafe fn set_preset(s: &mut Front, k: usize) {
     let at = preset_at(k) + PRESET_NAME;
     // (counted once: preset_params walks the params — in the loop's test it made a load quadratic, a sequencer's ten
     // thousand controls a second and more)
     let n = preset_params();
+    begin_load(s);
     let mut i = 0;
     while i < n {
         if preset_sets(i) {
-            apply(s, i, cfg_f64(at + i * 8));
+            load(s, i, cfg_f64(at + i * 8));
         }
         i += 1;
     }
+    end_load(s);
 }
 pub(crate) static PRESET_LOAD: clap_plugin_preset_load = clap_plugin_preset_load { from_location: preset_load };
 

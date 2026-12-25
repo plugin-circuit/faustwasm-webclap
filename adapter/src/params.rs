@@ -82,12 +82,12 @@ pub(crate) unsafe extern "C" fn params_info(_p: *const clap_plugin, index: u32, 
     true
 }
 pub(crate) unsafe extern "C" fn params_value(p: *const clap_plugin, id: u32, out: *mut f64) -> bool {
-    let s = inst(p);
+    let s = front(p);
     let i = index_of(id);
     if i == usize::MAX {
         return false;
     }
-    *out = s.values[i];
+    *out = value_of(s, i);
     true
 }
 
@@ -229,6 +229,7 @@ pub(crate) unsafe extern "C" fn params_from_text(_p: *const clap_plugin, id: u32
 }
 pub(crate) unsafe extern "C" fn params_flush(p: *const clap_plugin, events: *const clap_input_events, out: *const clap_output_events) {
     let s = inst(p);
+    take_load(s);
     if !events.is_null() {
         let n = ((*events).size)(events);
         let mut i = 0;
@@ -245,10 +246,10 @@ pub(crate) unsafe extern "C" fn params_flush(p: *const clap_plugin, events: *con
  *  here by a MIDI ctrl, the pitch wheel, a key it listens to — it tells the host with CLAP_EVENT_PARAM_VALUE, or the host
  *  and its automation lane show a value the plugin no longer has). */
 pub(crate) unsafe fn apply_moved(s: &mut Inst, i: usize, value: f64) {
-    let before = s.values[i];
+    let before = s.values.get(i);
     apply(s, i, value);
     // (one it leaves where it was is no change to tell)
-    if s.values[i] != before {
+    if s.values.get(i) != before {
         s.moved[i / 64] |= 1 << (i % 64);
     }
 }
@@ -270,7 +271,7 @@ pub(crate) unsafe fn moved_told(s: &mut Inst, out: *const clap_output_events, ti
                 port_index: -1,
                 channel: -1,
                 key: -1,
-                value: s.values[i],
+                value: s.values.get(i),
             };
             ((*out).try_push)(out, ptr::addr_of!(e).cast());
         }
@@ -279,8 +280,7 @@ pub(crate) unsafe fn moved_told(s: &mut Inst, out: *const clap_output_events, ti
 }
 pub(crate) unsafe fn push_pending(s: &mut Inst, out: *const clap_output_events) {
     let mut k = 0;
-    while k < s.pending_n {
-        let p = s.pending[k];
+    while let Some(p) = next_pending(s, k) {
         let id = param_id(p.index);
         if p.kind == EV_PARAM_VALUE {
             apply(s, p.index, p.value);
@@ -306,7 +306,6 @@ pub(crate) unsafe fn push_pending(s: &mut Inst, out: *const clap_output_events) 
         }
         k += 1;
     }
-    s.pending_n = 0;
 }
 pub(crate) static PARAMS: clap_plugin_params = clap_plugin_params {
     count: params_count,

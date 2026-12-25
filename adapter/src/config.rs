@@ -71,6 +71,7 @@ pub(crate) unsafe fn cfg_end() -> usize {
     CFG_LEN + block_u32(CFG_TABLES + 4) as usize
 }
 /** The tables' span in memory: where they begin and where they end (0, 0 before a build wrote them). */
+#[cfg(not(feature = "threads"))]
 pub(crate) unsafe fn tables_span() -> (usize, usize) {
     let at = block_u32(CFG_TABLES) as usize;
     (at, at + block_u32(CFG_TABLES + 4) as usize)

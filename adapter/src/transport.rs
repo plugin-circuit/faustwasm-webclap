@@ -68,6 +68,7 @@ pub(crate) unsafe fn run_to(s: &mut Inst, to: usize, at: &mut usize) {
 
 pub(crate) unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_process) -> i32 {
     let s = inst(p);
+    take_load(s);
     let pr = &*process;
     let frames = (pr.frames_count as usize).min(s.max_frames);
     // an instrument's effect: its changes from here on wait for their sample (the effect is played after the voices)
@@ -234,7 +235,8 @@ pub(crate) unsafe fn may_sleep(s: &mut Inst) -> bool {
  *  is no CLAP param (params.h: the host is the controller of the params; CLAP has no meters). */
 pub(crate) unsafe fn read_outputs(s: &mut Inst) {
     for &i in index().outs {
-        s.values[i as usize] = output_value(s, i as usize);
+        let value = output_value(s, i as usize);
+        s.values.set(i as usize, value);
     }
 }
 /** A bargraph's value now, from its module: the effect's, or voice 0's. */

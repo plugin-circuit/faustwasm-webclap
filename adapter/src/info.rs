@@ -15,12 +15,11 @@ pub(crate) static LATENCY: clap_plugin_latency = clap_plugin_latency { get: late
 /** How long it sounds on after its input or its last note ends, in samples — measured when it was built; endless when
  *  it may never fall silent (a feedback the patch keeps up). */
 pub(crate) unsafe extern "C" fn tail_get(p: *const clap_plugin) -> u32 {
-    let s = inst(p);
     let seconds = cfg_f64(288);
     if !(seconds >= 0.0) {
         return u32::MAX;
     }
-    let samples = libm::ceil(seconds * s.sample_rate);
+    let samples = libm::ceil(seconds * ptr::addr_of!((*inst_at(p)).sample_rate).read());
     if samples >= u32::MAX as f64 { u32::MAX } else { samples as u32 }
 }
 pub(crate) static TAIL: clap_plugin_tail = clap_plugin_tail { get: tail_get };

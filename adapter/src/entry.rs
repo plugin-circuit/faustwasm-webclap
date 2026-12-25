@@ -31,20 +31,32 @@ pub(crate) unsafe extern "C" fn factory_create(_f: *const clap_plugin_factory, h
         return ptr::null();
     }
     let n = params();
-    let (Some(values), Some(mods), Some(moved), Some(told)) = (zeroed::<f64>(n), zeroed::<f64>(n), zeroed::<u64>(n.div_ceil(64)), zeroed::<u8>(TOLD_HEAD + n * TOLD_PARAM)) else {
+    let (Some(values), Some(mods), Some(moved), Some(told)) = (Values::new(n), Values::new(n), zeroed::<u64>(n.div_ceil(64)), zeroed::<u8>(TOLD_HEAD + n * TOLD_PARAM)) else {
         return ptr::null();
     };
     let at = malloc(core::mem::size_of::<Inst>()) as *mut Inst;
     if at.is_null() {
-        for p in [values.as_mut_ptr().cast(), mods.as_mut_ptr().cast(), moved.as_mut_ptr().cast(), told.as_mut_ptr().cast::<c_void>()] {
+        for p in [values.memory(), mods.memory(), moved.as_mut_ptr().cast(), told.as_mut_ptr().cast::<c_void>()] {
             free(p);
         }
         return ptr::null();
     }
+    #[cfg(feature = "threads")]
+    let Some(handle) = make_front(host as *const clap_host, values, mods, told) else {
+        return ptr::null();
+    };
     // (all of it written at once: its functions, its voices free, the rate and tempo a host starts from)
     at.write(Inst {
+        #[cfg(not(feature = "threads"))]
         plugin: clap_plugin { desc: ptr::addr_of!(DESCRIPTOR), plugin_data: at.cast(), ..PLUGIN_FNS },
+        #[cfg(not(feature = "threads"))]
         host: host as *const clap_host,
+        #[cfg(feature = "threads")]
+        handle,
+        #[cfg(feature = "threads")]
+        shared: shared_of(handle),
+        #[cfg(feature = "threads")]
+        page_due: [0; 128],
         voices: [SILENT; MAX_VOICES],
         effect: 0,
         values,
@@ -61,12 +73,18 @@ pub(crate) unsafe extern "C" fn factory_create(_f: *const clap_plugin_factory, h
         out_ptrs: [0; MAX_CH],
         playing: false,
         sample_rate: 48000.0,
+        #[cfg(not(feature = "threads"))]
         pending: [Pending { kind: 0, index: 0, value: 0.0 }; MAX_PENDING],
         moved,
+        #[cfg(not(feature = "threads"))]
         pending_n: 0,
+        #[cfg(not(feature = "threads"))]
         page_notes: [PageNote { key: 0, velocity: 0.0, on: false }; MAX_PAGE_NOTES],
+        #[cfg(not(feature = "threads"))]
         page_notes_n: 0,
+        #[cfg(not(feature = "threads"))]
         page_held: [0; 2],
+        #[cfg(not(feature = "threads"))]
         page_offs: [0; 2],
         has_clock: false,
         clock_wait: 0.0,
@@ -84,13 +102,16 @@ pub(crate) unsafe extern "C" fn factory_create(_f: *const clap_plugin_factory, h
         pos_known: false,
         ctrls_sent: false,
         next_tick: 0.0,
+        #[cfg(not(feature = "threads"))]
         told,
         sleeps: false,
         quiet_for: 0.0,
+        #[cfg(not(feature = "threads"))]
         gui_w: 0,
+        #[cfg(not(feature = "threads"))]
         gui_h: 0,
     });
-    ptr::addr_of!((*at).plugin)
+    plugin_of(at)
 }
 pub(crate) static FACTORY: clap_plugin_factory = clap_plugin_factory {
     get_plugin_count: factory_count,

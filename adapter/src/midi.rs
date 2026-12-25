@@ -98,7 +98,7 @@ pub(crate) unsafe fn send_notes(s: &mut Inst, out: *const clap_output_events, ti
             // one that stays on the same number is none to MIDI), on its channel's port — MIDI's dialect
             let v = as_midi(i, output_value(s, i));
             // (a value that is no number sends nothing: NaN is never equal, it would send 0 each block)
-            let moved = v.is_finite() && (first || v != as_midi(i, s.values[i]));
+            let moved = v.is_finite() && (first || v != as_midi(i, s.values.get(i)));
             // an instrument plays its own, as its notes: the change moves its controls tagged with the same controller
             // (its voices' — a sequencer in the patch moving the instrument it is part of: a bend, a filter); none leaves
             // the plugin (it has no note output). Not filtered by the channel the patch hears, as its own notes. Only as it
@@ -126,9 +126,9 @@ pub(crate) unsafe fn send_notes(s: &mut Inst, out: *const clap_output_events, ti
             // before it ended first — one voice a key, none left sounding. Its own notes: not filtered by the channel the
             // patch hears ([midichannel:N] is what comes from outside)
             if instrument() {
-                let (was, now) = (as_midi(i, s.values[i]), as_midi(i, v));
+                let (was, now) = (as_midi(i, s.values.get(i)), as_midi(i, v));
                 let on = which != KEY_OFF && now > 0.0;
-                if now != was || (which == KEY_OFF && v != s.values[i]) {
+                if now != was || (which == KEY_OFF && v != s.values.get(i)) {
                     if was > 0.0 && which != KEY_OFF {
                         note_off(s, key as i32, channel as i32);
                     }
@@ -140,7 +140,7 @@ pub(crate) unsafe fn send_notes(s: &mut Inst, out: *const clap_output_events, ti
                 }
                 continue;
             }
-            if v != s.values[i] && !out.is_null() {
+            if v != s.values.get(i) && !out.is_null() {
                 let velocity = as_midi(i, v);
                 let type_ = if which != KEY_OFF && velocity > 0.0 { EV_NOTE_ON } else { EV_NOTE_OFF };
                 let e = clap_event_note {
@@ -268,6 +268,7 @@ pub(crate) unsafe fn take_transport(s: &mut Inst, t: *const clap_event_transport
         transport_changed(s, playing);
     }
     s.playing = playing;
+    share_transport(s);
     if s.has_songpos && t.flags & TRANSPORT_HAS_BEATS_TIMELINE != 0 {
         song_position(s, started);
     }

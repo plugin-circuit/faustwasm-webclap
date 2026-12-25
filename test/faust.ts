@@ -17,10 +17,12 @@ export function faustTools() {
     const fw = await import(pathToFileURL(path.join(dir, 'dist/esm/index.js')).href);
     const compiler = new fw.FaustCompiler(new fw.LibFaust(await fw.instantiateFaustModuleFromFile(path.join(dir, 'libfaust-wasm/libfaust-wasm.js'))));
     const crate = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'adapter');
+    // (read from deps: the copy beside it cargo may take away and write again on every build, a fresh one too - macOS -,
+    // while another test file reads it)
     execFileSync('cargo', ['build', '--release'], { cwd: crate, stdio: 'pipe' });
-    const adapter = new Uint8Array(readFileSync(path.join(crate, 'target', 'wasm32-unknown-unknown', 'release', 'faustwasm_webclap.wasm')));
+    const adapter = new Uint8Array(readFileSync(path.join(crate, 'target', 'wasm32-unknown-unknown', 'release', 'deps', 'faustwasm_webclap.wasm')));
     execFileSync('cargo', ['build', '--release', '--features', 'single', '--target-dir', path.join('target', 'single')], { cwd: crate, stdio: 'pipe' });
-    const adapterSingle = new Uint8Array(readFileSync(path.join(crate, 'target', 'single', 'wasm32-unknown-unknown', 'release', 'faustwasm_webclap.wasm')));
+    const adapterSingle = new Uint8Array(readFileSync(path.join(crate, 'target', 'single', 'wasm32-unknown-unknown', 'release', 'deps', 'faustwasm_webclap.wasm')));
     return { fw, compiler, adapter, adapterSingle };
   })());
 }

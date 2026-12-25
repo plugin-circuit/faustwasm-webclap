@@ -6,7 +6,7 @@
 /**
  * Several wasm modules made one (in place of binaryen's wasm-merge): modules given
  * as [name, bytes]; each one's imports from another of them resolved against that one's exports; one module out, without
- * imports. The case is narrow: one memory and one table (the first module's — the others import the memory), functions,
+ * imports - but the first module's shared memory and WASI, when it is the threaded adapter. The case is narrow: one memory and one table (the first module's — the others import the memory), functions,
  * globals, types, data and element segments renumbered, custom sections dropped. No dependencies: it runs in a browser as
  * in Node.
  */
@@ -60,6 +60,8 @@ interface Import {
   module: string;
   name: string;
   kind: number;
+  /** What follows the kind: a function's type index, a memory's limits. */
+  desc: Uint8Array;
 }
 interface Global {
   type: [number, number];
@@ -155,11 +157,12 @@ function parse(bytes: Uint8Array): Module {
         const module = s.name();
         const name = s.name();
         const kind = s.byte();
+        const from = s.at;
         if (kind === 0) s.u32();
         else if (kind === 1) (s.byte(), limits(s));
         else if (kind === 2) limits(s);
         else (s.byte(), s.byte());
-        m.imports.push({ module, name, kind });
+        m.imports.push({ module, name, kind, desc: whole(from) });
       }
     else if (id === 3) for (let n = s.u32(); n--;) m.funcs.push(s.u32());
     else if (id === 4)
@@ -245,6 +248,13 @@ function body(code: Uint8Array, map: IndexMap, into: Out): void {
       else if (sub === 12 || sub === 14) out.u32(r.u32()).u32(r.u32());
       else if (sub === 13 || (sub >= 15 && sub <= 17)) out.u32(r.u32());
       else throw new Error(`0xfc ${sub} not read`);
+    } else if (op === 0xfe) {
+      // (atomics: the fence's one byte, else an alignment and an offset)
+      const sub = r.u32();
+      out.u32(sub);
+      if (sub === 0x03) out.byte(r.byte());
+      else if (sub <= 0x02 || (sub >= 0x10 && sub <= 0x4e)) out.u32(r.u32()).u32(r.u32());
+      else throw new Error(`0xfe ${sub} not read`);
     } else if (op >= 0x45 && op <= 0xc4) {
       // (numeric: no immediates)
     } else if (op === 0x00 || op === 0x01 || op === 0x05 || op === 0x0b || op === 0x0f || op === 0x1a || op === 0x1b || op === 0xd1) {
@@ -288,7 +298,8 @@ function dataSegments(bytes: Uint8Array, map: IndexMap, out: Out): number {
 
 /**
  * One module of several: [[name, bytes], …] — the first is the host of the memory and the table, and its exports are the
- * merged module's; an import "<name>.x" is the export x of the module given that name. Returns a module without imports.
+ * merged module's; an import "<name>.x" is the export x of the module given that name. Returns a module without imports,
+ * or with what the first one imports of its host: a memory, WASI's functions.
  * A part given `{ data: false }` leaves its data segments behind (libfaust's JSON at address 0, which nothing reads —
  * a body that does read its data is refused).
  */
@@ -319,8 +330,13 @@ export function mergeWasm(parts: ([string, Uint8Array] | [string, Uint8Array, { 
       if (!typeKey.has(k)) (typeKey.set(k, types.length), types.push(t));
       return typeKey.get(k)!;
     });
-  // defined functions, globals and data in the merged numbering: module by module
-  let funcs = 0;
+  // what the first one's host gives it stays imported: a shared memory, WASI (its thread-spawn too)
+  const kept = mods[0].m.imports.filter((i) => i.kind === 2 || (i.kind === 0 && !byName.has(i.module) && /^wasi(_snapshot_preview1)?$/.test(i.module)));
+  const keptFuncs = kept.filter((i) => i.kind === 0);
+  // (a global is each instance's own: a Faust module that kept something in one would lose it between two threads)
+  if (kept.some((i) => i.kind === 2) && mods.slice(1).some((x) => x.m.globals.some((g) => g.type[1] === 1))) throw new Error('a module that changes a global of its own - not for two threads');
+  // defined functions, globals and data in the merged numbering: module by module, the functions after the imported ones
+  let funcs = keptFuncs.length;
   let globals = 0;
   let datas = 0;
   for (const x of mods) {
@@ -345,6 +361,7 @@ export function mergeWasm(parts: ([string, Uint8Array] | [string, Uint8Array, { 
   const funcOf = (x: Mod, i: number): number => {
     if (i >= x.importedFuncs.length) return x.funcBase + i - x.importedFuncs.length;
     const imp = x.importedFuncs[i];
+    if (keptFuncs.includes(imp)) return keptFuncs.indexOf(imp);
     const from = provider(x, imp);
     return funcOf(from, exported(from, imp.name, 0));
   };
@@ -377,8 +394,17 @@ export function mergeWasm(parts: ([string, Uint8Array] | [string, Uint8Array, { 
     s.u32(types.length);
     for (const t of types) s.bytes(t);
   });
+  if (kept.length)
+    section(2, (s) => {
+      s.u32(kept.length);
+      for (const i of kept) {
+        s.str(i.module).str(i.name).byte(i.kind);
+        if (i.kind === 0) s.u32(host.typeMap[new Reader(i.desc).u32()]);
+        else s.bytes(i.desc);
+      }
+    });
   section(3, (s) => {
-    s.u32(funcs);
+    s.u32(funcs - keptFuncs.length);
     for (const x of mods) for (const t of x.m.funcs) s.u32(x.typeMap[t]);
   });
   if (host.m.tables.length)
@@ -414,7 +440,7 @@ export function mergeWasm(parts: ([string, Uint8Array] | [string, Uint8Array, { 
   if (host.m.elems) section(9, (s) => elements(host.m.elems!, host.map, s));
   if (datas && mods.some((x) => x.m.dataCount !== null)) section(12, (s) => s.u32(datas));
   section(10, (s) => {
-    s.u32(funcs);
+    s.u32(funcs - keptFuncs.length);
     for (const x of mods) for (const c of x.m.codes) body(c, x.map, s);
   });
   if (datas)

@@ -41,7 +41,9 @@
       "default": "./dist/notices.js"
     },
     "./adapter.wasm": "./dist/faustwasm-webclap.wasm",
-    "./adapter-double.wasm": "./dist/faustwasm-webclap-double.wasm"
+    "./adapter-double.wasm": "./dist/faustwasm-webclap-double.wasm",
+    "./adapter-threads.wasm": "./dist/faustwasm-webclap-threads.wasm",
+    "./adapter-threads-double.wasm": "./dist/faustwasm-webclap-threads-double.wasm"
   },
   "files": [
     "dist",
@@ -50,6 +52,7 @@
     "adapter/Cargo.toml",
     "adapter/Cargo.lock",
     "adapter/.cargo",
+    "adapter/notices",
     "scripts",
     "examples"
   ],

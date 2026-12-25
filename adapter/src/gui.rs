@@ -37,7 +37,7 @@ pub(crate) unsafe extern "C" fn gui_size(p: *const clap_plugin, w: *mut u32, h: 
     if w.is_null() || h.is_null() {
         return false;
     }
-    let s = inst(p);
+    let s = front(p);
     *w = if s.gui_w > 0 { s.gui_w } else { cfg_u32(296) };
     *h = if s.gui_h > 0 { s.gui_h } else { cfg_u32(300) };
     true
@@ -68,14 +68,14 @@ pub(crate) unsafe extern "C" fn gui_set_size(p: *const clap_plugin, w: u32, h: u
     if w < GUI_MIN_W || h < GUI_MIN_H {
         return false;
     }
-    let s = inst(p);
+    let s = front(p);
     s.gui_w = w;
     s.gui_h = h;
     true
 }
 /** The page asks for a size (its content's): the host asked to resize (clap.gui request_resize, host side) — taken, it
  *  is the size now (gui.h: the host need not call set_size). False: the host has no gui extension or refused. */
-pub(crate) unsafe fn page_resize(s: &mut Inst, w: u32, h: u32) -> bool {
+pub(crate) unsafe fn page_resize(s: &mut Front, w: u32, h: u32) -> bool {
     let (w, h) = (w.max(GUI_MIN_W), h.max(GUI_MIN_H));
     if s.host.is_null() {
         return false;

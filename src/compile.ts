@@ -173,7 +173,9 @@ export type { Sounds };
 
 /**
  * The plugin of a patch: compiled, merged with `adapter` (this package's `faustwasm-webclap.wasm` for single precision,
- * Faust's default, `faustwasm-webclap-double.wasm` for `-double`; or both, the patch's taken), its samples carried in it,
+ * Faust's default, `faustwasm-webclap-double.wasm` for `-double`; or both, the patch's taken — and with `threads`, the
+ * two threaded ones, `faustwasm-webclap-threads.wasm` and `…-threads-double.wasm`, a plugin whose sound a host may play
+ * on a thread of its own), its samples carried in it,
  * its tail measured. What `info` leaves open the patch's own declarations fill: its name (`declare name`, else
  * `options.name` — a file's —, else "Plugin"), its vendor (`declare author`), its version (the id is the caller's: `info.id`, required);
  * `info.voices` as `faustParts` takes it. `info.gui` its GUI's size, or the size of the GUI for these controls: asked
@@ -188,7 +190,7 @@ export type GuiSizeOf = (description: PluginDescription, trees: unknown[][]) => 
 export async function compilePlugin(
   faustwasm: Faustwasm,
   compiler: Compiler,
-  adapter: Uint8Array | { single: Uint8Array; double: Uint8Array },
+  adapter: Uint8Array | { single: Uint8Array; double: Uint8Array; threads?: { single: Uint8Array; double: Uint8Array } },
   source: string,
   info: Partial<Omit<PluginInfo, 'gui'>> & { gui?: PluginInfo['gui'] | GuiSizeOf } = {},
   options: { args?: string; sounds?: Sounds; name?: string } = {},
@@ -220,7 +222,8 @@ export async function compilePlugin(
   if (gui) resolved.gui = gui;
   // (one adapter: it must be the patch's precision's; both: the one it takes)
   const own = adapter instanceof Uint8Array ? adapter : isDouble(faust) ? adapter.double : adapter.single;
-  const { module, tail } = await buildPlugin(own, faust, effect, resolved, samplesFor(faust.json, options.sounds ?? {}, effect.json));
+  const threads = adapter instanceof Uint8Array ? undefined : adapter.threads?.[isDouble(faust) ? 'double' : 'single'];
+  const { module, tail } = await buildPlugin(own, faust, effect, resolved, samplesFor(faust.json, options.sounds ?? {}, effect.json), threads);
   return {
     module,
     info: resolved,

@@ -77,15 +77,26 @@ pub(crate) unsafe fn zeroed<T>(n: usize) -> Option<&'static mut [T]> {
  *  instance's (plugin_data points here too). What is the module's (the config, the descriptor, the samples) stays global. */
 #[repr(C)]
 pub(crate) struct Inst {
+    #[cfg(not(feature = "threads"))]
     pub(crate) plugin: clap_plugin,
+    #[cfg(not(feature = "threads"))]
     pub(crate) host: *const clap_host,
+    /** The threaded build: what a host's plugin pointer points to, and what both threads touch (two_threads.rs) - the
+     *  fields below that are not in it are there. */
+    #[cfg(feature = "threads")]
+    pub(crate) handle: *mut c_void,
+    #[cfg(feature = "threads")]
+    pub(crate) shared: &'static Shared,
+    /** The page's releases that found its queue full, taken and not yet played, how many of each key. */
+    #[cfg(feature = "threads")]
+    pub(crate) page_due: [u32; 128],
     pub(crate) voices: [Voice; MAX_VOICES],
     pub(crate) effect: u32,
     /** Each param's value (as many as the patch has: `params()`, on the heap — `zeroed`). */
-    pub(crate) values: &'static mut [f64],
+    pub(crate) values: Values,
     /** The host's modulation of each control (CLAP_EVENT_PARAM_MOD: an offset to its value, 0 without) — the patch
      *  plays the value and this, the value itself stays what the host and a state know. */
-    pub(crate) mods: &'static mut [f64],
+    pub(crate) mods: Values,
     pub(crate) date: u32,
     pub(crate) max_frames: usize,
     pub(crate) in_: [u32; MAX_CH], // the host's input (an effect), as doubles
@@ -99,16 +110,22 @@ pub(crate) struct Inst {
     pub(crate) playing: bool,
     pub(crate) sample_rate: f64,
     /** What the page did, for the host to hear at the next process or flush. */
+    #[cfg(not(feature = "threads"))]
     pub(crate) pending: [Pending; MAX_PENDING],
     /** The controls MIDI moved in this block (a ctrl, the pitch wheel, a key): told the host at its end (moved_told). */
     pub(crate) moved: &'static mut [u64],
+    #[cfg(not(feature = "threads"))]
     pub(crate) pending_n: usize,
     /** The page's notes, for the next process (page_notes, play_page_notes). */
+    #[cfg(not(feature = "threads"))]
     pub(crate) page_notes: [PageNote; MAX_PAGE_NOTES],
+    #[cfg(not(feature = "threads"))]
     pub(crate) page_notes_n: usize,
     /** The keys the page holds (struck, not yet let go), and the releases that came with the queue full — a bit a key
      *  (two u64 each): a release is never lost, so no note the page struck hangs. */
+    #[cfg(not(feature = "threads"))]
     pub(crate) page_held: [u64; 2],
+    #[cfg(not(feature = "threads"))]
     pub(crate) page_offs: [u64; 2],
     /** The MIDI clock the host's transport gives the patch: whether a control listens to it, the samples until its next
      *  tick, and what the last tick left the controls at. */
@@ -133,22 +150,26 @@ pub(crate) struct Inst {
     /** The place of the next tick of the clock, in ticks (24 a quarter, whole: exact) — `[midi:songpos]` becomes it ÷ 6
      *  at that tick. */
     pub(crate) next_tick: f64,
+    #[cfg(not(feature = "threads"))]
     pub(crate) told: &'static mut [u8],
     /** Whether it may tell the host to stop calling it (CLAP_PROCESS_SLEEP), set at init (see `may_sleep`), and the
      *  samples it has been quiet for: no input, no voice sounding. */
     pub(crate) sleeps: bool,
     pub(crate) quiet_for: f64,
     /** Its page's size now (clap.gui set_size, or a resize the host took); 0: the size it was built with. */
+    #[cfg(not(feature = "threads"))]
     pub(crate) gui_w: u32,
+    #[cfg(not(feature = "threads"))]
     pub(crate) gui_h: u32,
     /** Whether the bargraphs' control changes have gone out once (send_notes): the first block sends each, as MidiUI's
      *  first reflectZone does (its cache starts at a value no zone holds, GUI.h) — an instrument after it then knows them
      *  all, a value equal to the bargraph's default too. */
     pub(crate) ctrls_sent: bool,
 }
-/** The instance a host's plugin pointer is. */
+/** The instance a host's plugin pointer is - the audio side's (a main-thread call that may come while it processes
+ *  takes `front`). */
 pub(crate) unsafe fn inst<'a>(p: *const clap_plugin) -> &'a mut Inst {
-    &mut *(p as *mut Inst)
+    &mut *inst_at(p)
 }
 
 pub(crate) static FEATURE_INSTRUMENT: &[u8] = b"instrument\0";
@@ -233,7 +254,7 @@ pub(crate) unsafe fn apply(s: &mut Inst, id: usize, value: f64) {
     if is_output(id) {
         return;
     }
-    s.values[id] = value;
+    s.values.set(id, value);
     play(s, id);
 }
 /** The host's modulation of a control (CLAP_EVENT_PARAM_MOD): the patch plays its value and this amount — of one it
@@ -242,7 +263,7 @@ pub(crate) unsafe fn modulate(s: &mut Inst, id: usize, amount: f64) {
     if is_output(id) || cfg_u32(param(id) + 88) & PARAM_NAMED != 0 {
         return;
     }
-    s.mods[id] = amount;
+    s.mods.set(id, amount);
     play(s, id);
 }
 /** What the patch plays of a control: its value and the host's modulation of it, held to its range — a stepped one (a
@@ -250,10 +271,10 @@ pub(crate) unsafe fn modulate(s: &mut Inst, id: usize, amount: f64) {
 unsafe fn play(s: &mut Inst, id: usize) {
     let at = param(id);
     let (lo, hi) = (cfg_f64(at + 8), cfg_f64(at + 16));
-    let value = if s.mods[id] == 0.0 {
-        s.values[id]
+    let value = if s.mods.get(id) == 0.0 {
+        s.values.get(id)
     } else {
-        let v = (s.values[id] + s.mods[id]).max(lo).min(hi);
+        let v = (s.values.get(id) + s.mods.get(id)).max(lo).min(hi);
         if cfg_u32(at + 88) & 1 != 0 { libm::round(v) } else { v }
     };
     if cfg_u32(at) == 0 {

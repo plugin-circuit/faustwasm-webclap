@@ -81,12 +81,35 @@ export function samplesBlob(samples: PluginSample[]): Uint8Array<ArrayBuffer> {
 /**
  * The module with `blob` as one more data segment (the samples, the config's tables), at the end of the memory it had (its minimum grown to hold it), and
  * its place written into the config block found by `magic` — a copy.
+ *
+ * In a threaded module (its memory imported, shared) every instance would write an active segment again, over what the
+ * plugin made of it since: the segment is passive there, and a start function before the module's own copies it once
+ * (once: startWithData).
  */
 export function withData(module: Uint8Array, blob: Uint8Array, magic: Uint8Array, atField: number): Uint8Array<ArrayBuffer> {
   const u8 = (a: ArrayLike<number>) => Uint8Array.from(a);
   const parts: Uint8Array[] = [module.subarray(0, 8)];
+  const sections: [number, Uint8Array][] = [];
   let place = -1;
   let sawData = false;
+  // a threaded module's: its new function's type and index, its data segment's
+  let shared = false;
+  let type = 0;
+  let func = 0;
+  let segment = 0;
+  let start = -1;
+  const grow = (min: number, max: number | null, bytes: number) => {
+    place = min * 65536;
+    const grown = min + Math.ceil(bytes / 65536);
+    if (max !== null && max < grown) throw new Error(`its data needs ${grown} pages; the module allows ${max}`);
+    return grown;
+  };
+  // (a list section with one more entry at its end)
+  const longer = (body: Uint8Array, entry: ArrayLike<number>) => {
+    const s = new Reader(body);
+    const n = s.u32();
+    return { n, body: concat([u8(uleb(n + 1)), body.subarray(s.at), u8(entry)]) };
+  };
   const r = new Reader(module, 8);
   while (r.at < module.length) {
     const id = module[r.at++];
@@ -94,28 +117,62 @@ export function withData(module: Uint8Array, blob: Uint8Array, magic: Uint8Array
     const body = module.subarray(r.at, r.at + size);
     r.at += size;
     let out: Uint8Array = body;
-    if (id === 5) {
+    if (id === 2) {
+      const s = new Reader(body);
+      for (let n = s.u32(); n--;) {
+        s.name();
+        s.name();
+        const kind = s.byte();
+        if (kind === 0) (s.u32(), func++);
+        else if (kind === 2 && body[s.at] === 3) {
+          const at = ++s.at;
+          const min = s.u32();
+          const max = s.u32();
+          shared = true;
+          // (a flag of 16 bytes before the blob: 0 not copied yet, 1 being copied, 2 there)
+          out = concat([body.subarray(0, at), u8([...uleb(grow(min, max, FLAG + blob.length)), ...uleb(max)]), body.subarray(s.at)]);
+        } else throw new Error(`an import of kind ${kind} not read`);
+      }
+    } else if (id === 5) {
       // the memory: one, its minimum grown by the pages the blob needs
       const s = new Reader(body);
       if (s.u32() !== 1) throw new Error('a plugin module of more than one memory');
       const flag = body[s.at++];
       const min = s.u32();
       const max = flag & 1 ? s.u32() : null;
-      place = min * 65536;
-      const grown = min + Math.ceil(blob.length / 65536);
-      if (max !== null && max < grown) throw new Error(`its data needs ${grown} pages; the module allows ${max}`);
+      const grown = grow(min, max, blob.length);
       out = concat([u8([1, flag, ...uleb(grown), ...(max !== null ? uleb(max) : [])]), body.subarray(s.at)]);
     } else if (id === 11) {
       // the data: one segment more — active, memory 0, at the place
       if (place < 0) throw new Error('the data section before the memory');
       const s = new Reader(body);
       const n = s.u32();
-      out = concat([u8(uleb(n + 1)), body.subarray(s.at), u8([0, 0x41, ...sleb32(place), 0x0b, ...uleb(blob.length)])]);
+      out = concat([u8(uleb(n + 1)), body.subarray(s.at), u8([...(shared ? [1] : [0, 0x41, ...sleb32(place), 0x0b]), ...uleb(blob.length)])]);
       sawData = true;
     } else if (id === 12) {
-      out = u8(uleb(new Reader(body).u32() + 1));
+      segment = new Reader(body).u32();
+      out = u8(uleb(segment + 1));
+    } else if (id === 8) {
+      start = new Reader(body).u32();
     }
-    parts.push(u8([id, ...uleb(out.length + (id === 11 ? blob.length : 0))]), out);
+    sections.push([id, out]);
+  }
+  if (shared) {
+    if (start < 0) throw new Error('a threaded module without a start function (its own data)');
+    // one function more, of a type of its own (the types and the functions come before the imports' count is known)
+    for (const s of sections) {
+      if (s[0] === 1) ({ n: type, body: s[1] } = longer(s[1], [0x60, 0, 0]));
+      else if (s[0] === 3) {
+        const l = longer(s[1], uleb(type));
+        func += l.n;
+        s[1] = l.body;
+      } else if (s[0] === 8) s[1] = u8(uleb(func));
+      else if (s[0] === 10) s[1] = longer(s[1], startWithData(place, blob.length, segment, start)).body;
+    }
+    place += FLAG;
+  }
+  for (const [id, body] of sections) {
+    parts.push(u8([id, ...uleb(body.length + (id === 11 ? blob.length : 0))]), body);
     if (id === 11) parts.push(blob);
   }
   if (!sawData) throw new Error('a plugin module without data (its config block)');
@@ -126,6 +183,34 @@ export function withData(module: Uint8Array, blob: Uint8Array, magic: Uint8Array
   d.setUint32(at + atField, place, true);
   d.setUint32(at + atField + 4, blob.length, true);
   return bytes;
+}
+
+/** The room of the flag before a threaded module's blob (the blob as aligned as without). */
+const FLAG = 16;
+/** A function's code, its size before it: the first instance copies segment `segment` behind the flag at `flag`, one that
+ *  starts meanwhile waits for it, a later one finds it there (as wasm-ld's own start function does with the module's
+ *  data); then `next`, the start function there was. */
+function startWithData(flag: number, length: number, segment: number, next: number): number[] {
+  const [at, to] = [[0x41, ...sleb32(flag)], [0x41, ...sleb32(flag + FLAG)]];
+  // prettier-ignore
+  const code = [
+    0, // no locals
+    0x02, 0x40, 0x02, 0x40, 0x02, 0x40, // three blocks: there, being copied, not yet
+    ...at, 0x41, 0, 0x41, 1, 0xfe, 0x48, 2, 0, // i32.atomic.rmw.cmpxchg flag 0 -> 1
+    0x0e, 2, 0, 1, 2, // br_table
+    0x0b,
+    ...to, 0x41, 0, 0x41, ...sleb32(length), 0xfc, 8, ...uleb(segment), 0, // memory.init
+    ...at, 0x41, 2, 0xfe, 0x17, 2, 0, // i32.atomic.store flag 2
+    ...at, 0x41, 0x7f, 0xfe, 0, 2, 0, 0x1a, // memory.atomic.notify all
+    0x0c, 1, // br: there
+    0x0b,
+    ...at, 0x41, 1, 0x42, 0x7f, 0xfe, 1, 2, 0, 0x1a, // memory.atomic.wait32 while 1
+    0x0b,
+    0xfc, 9, ...uleb(segment), // data.drop
+    0x10, ...uleb(next), // call
+    0x0b,
+  ];
+  return [...uleb(code.length), ...code];
 }
 
 function concat(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {

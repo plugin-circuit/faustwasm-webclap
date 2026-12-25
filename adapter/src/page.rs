@@ -15,7 +15,7 @@ pub(crate) const TOLD_HEAD: usize = 24;
 pub(crate) const TOLD_PARAM: usize = 20;
 /** What the page is told when it asks where it is (a message of kind 2): 0 kind u8 (2), then the host's own name
  *  (clap_host.name, UTF-8, at most 127 bytes) — a page may look at home in the host it is shown in. */
-pub(crate) unsafe fn tell_host(s: &mut Inst) -> bool {
+pub(crate) unsafe fn tell_host(s: &mut Front) -> bool {
     if s.host.is_null() {
         return false;
     }
@@ -33,7 +33,7 @@ pub(crate) unsafe fn tell_host(s: &mut Inst) -> bool {
     }
     ((*view).send)(s.host, told.as_ptr().cast(), n as u32)
 }
-pub(crate) unsafe fn tell_page(s: &mut Inst) -> bool {
+pub(crate) unsafe fn tell_page(s: &mut Front) -> bool {
     if s.host.is_null() {
         return false;
     }
@@ -42,7 +42,7 @@ pub(crate) unsafe fn tell_page(s: &mut Inst) -> bool {
         return false;
     }
     let n = params();
-    let (playing, bpm, beat) = (s.playing, s.transport_bpm, s.transport_beat);
+    let (playing, bpm, beat) = transport_of(s);
     s.told[0] = 1;
     s.told[1] = playing as u8;
     s.told[2..4].copy_from_slice(&(n as u16).to_le_bytes());
@@ -51,7 +51,7 @@ pub(crate) unsafe fn tell_page(s: &mut Inst) -> bool {
     let mut i = 0;
     while i < n {
         let at = TOLD_HEAD + i * TOLD_PARAM;
-        let (value, modulation) = (s.values[i], s.mods[i]);
+        let (value, modulation) = (value_of(s, i), s.mods.get(i));
         s.told[at..at + 4].copy_from_slice(&param_id(i).to_le_bytes());
         s.told[at + 4..at + 12].copy_from_slice(&value.to_le_bytes());
         s.told[at + 12..at + 20].copy_from_slice(&modulation.to_le_bytes());
@@ -70,7 +70,7 @@ pub(crate) unsafe fn tell_page(s: &mut Inst) -> bool {
  *  page plays: 10 [key u32][velocity f64] on, 11 [key u32] off — not CLAP's event numbers (0 and 1): 0 is taken; played
  *  at the next process (page_note). */
 pub(crate) unsafe extern "C" fn webview_receive(p: *const clap_plugin, buffer: *const c_void, size: u32) -> bool {
-    let s = inst(p);
+    let s = front(p);
     let b = buffer as *const u8;
     if !b.is_null() && size >= 1 && *b == 0 {
         return tell_page(s);
@@ -86,16 +86,7 @@ pub(crate) unsafe extern "C" fn webview_receive(p: *const clap_plugin, buffer: *
         }
         // the values the page set before it and the host has not taken yet are behind the preset: dropped (their
         // gestures' begins and ends stay, in their order)
-        let mut kept = 0;
-        let mut i = 0;
-        while i < s.pending_n {
-            if s.pending[i].kind != EV_PARAM_VALUE {
-                s.pending[kept] = s.pending[i];
-                kept += 1;
-            }
-            i += 1;
-        }
-        s.pending_n = kept;
+        drop_pending_values(s);
         load_preset(s, k);
         return true;
     }
@@ -111,7 +102,7 @@ pub(crate) unsafe extern "C" fn webview_receive(p: *const clap_plugin, buffer: *
         say(s, LOG_WARNING, b"faustwasm-webclap: page: a message too short to read - dropped\0");
         return false;
     }
-    if s.pending_n >= MAX_PENDING {
+    if pending_full(s) {
         say(s, LOG_WARNING, b"faustwasm-webclap: page: too many changes before the host's next process or flush - dropped\0");
         return false;
     }
@@ -145,16 +136,11 @@ pub(crate) unsafe extern "C" fn webview_receive(p: *const clap_plugin, buffer: *
     // a value right after a value of the same param takes its place: a drag of any length is its begin, one value, its
     // end — the queue never fills under a hand and the end is never lost (a host blocks its automation of a param while
     // the plugin's gesture on it is open)
-    if kind == EV_PARAM_VALUE && s.pending_n > 0 {
-        let last = &mut s.pending[s.pending_n - 1];
-        if last.kind == EV_PARAM_VALUE && last.index == index {
-            last.value = value;
-            request_flush(s);
-            return true;
-        }
+    if kind == EV_PARAM_VALUE && replace_pending(s, index, value) {
+        request_flush(s);
+        return true;
     }
-    s.pending[s.pending_n] = Pending { kind, index, value };
-    s.pending_n += 1;
+    add_pending(s, Pending { kind, index, value });
     request_flush(s);
     true
 }
@@ -162,7 +148,7 @@ pub(crate) unsafe extern "C" fn webview_receive(p: *const clap_plugin, buffer: *
 /** A note from the page (kind 10 on, 11 off): queued for the next process, the host asked to process (a plugin asleep
  *  wakes: host.h request_process). Only a plugin that takes notes (an instrument, or a control that hears a key). A
  *  note-on with the queue full is dropped; a release never is — it waits as a bit of page_offs. */
-unsafe fn page_note(s: &mut Inst, b: *const u8, size: u32) -> bool {
+unsafe fn page_note(s: &mut Front, b: *const u8, size: u32) -> bool {
     let on = *b == 10;
     if size < if on { 13 } else { 5 } {
         say(s, LOG_WARNING, b"faustwasm-webclap: page: a note message too short to read - dropped\0");
@@ -188,14 +174,12 @@ unsafe fn page_note(s: &mut Inst, b: *const u8, size: u32) -> bool {
         let x = f64::from_le_bytes(v);
         velocity = if x.is_nan() || x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x };
     }
-    if s.page_notes_n < MAX_PAGE_NOTES {
-        s.page_notes[s.page_notes_n] = PageNote { key: key as i32, velocity, on };
-        s.page_notes_n += 1;
-    } else if on {
-        say(s, LOG_WARNING, b"faustwasm-webclap: page: too many notes before the host's next process - dropped\0");
-        return false;
-    } else {
-        s.page_offs[(key / 64) as usize] |= 1u64 << (key % 64);
+    if !add_page_note(s, PageNote { key: key as i32, velocity, on }) {
+        if on {
+            say(s, LOG_WARNING, b"faustwasm-webclap: page: too many notes before the host's next process - dropped\0");
+            return false;
+        }
+        add_page_off(s, key as i32);
     }
     if !s.host.is_null() {
         ((*s.host).request_process)(s.host);
@@ -207,66 +191,29 @@ unsafe fn page_channel() -> i32 {
     let c = cfg_u32(316);
     if (1..=16).contains(&c) { c as i32 - 1 } else { 0 }
 }
-fn has(bits: &[u64; 2], key: i32) -> bool {
+pub(crate) fn has(bits: &[u64; 2], key: i32) -> bool {
     bits[(key / 64) as usize] & 1u64 << (key % 64) != 0
 }
-fn put(bits: &mut [u64; 2], key: i32, to: bool) {
+pub(crate) fn put(bits: &mut [u64; 2], key: i32, to: bool) {
     let (w, m) = ((key / 64) as usize, 1u64 << (key % 64));
     if to { bits[w] |= m } else { bits[w] &= !m }
 }
-/** The page's notes, at the block's first sample (before the host's events of the block), in their order. A release of a
- *  key struck in this same block waits for the next one, with what came after it — a tap shorter than the time between
- *  two blocks still sounds (its gate seen for a block). The releases that came with the queue full, after the queue. */
+/** The page's notes, at the block's first sample (before the host's events of the block): take_page_notes. */
 pub(crate) unsafe fn play_page_notes(s: &mut Inst) {
     s.voices_at = 0;
-    let chan = page_channel();
-    let mut struck = [0u64; 2];
-    let mut k = 0;
-    while k < s.page_notes_n {
-        let n = s.page_notes[k];
-        if !n.on && has(&struck, n.key) {
-            break;
-        }
-        if n.on {
-            put(&mut struck, n.key, true);
-        }
-        put(&mut s.page_held, n.key, n.on);
-        note(s, n.key, chan, n.on, n.velocity);
-        k += 1;
-    }
-    let left = s.page_notes_n - k;
-    let mut i = 0;
-    while i < left {
-        s.page_notes[i] = s.page_notes[k + i];
-        i += 1;
-    }
-    s.page_notes_n = left;
-    if left > 0 {
-        return;
-    }
-    let mut key = 0;
-    while key < 128 {
-        if has(&s.page_offs, key) && !has(&struck, key) {
-            put(&mut s.page_offs, key, false);
-            put(&mut s.page_held, key, false);
-            note(s, key, chan, false, 0.0);
-        }
-        key += 1;
-    }
+    take_page_notes(s, |s, n| note(s, n.key, page_channel(), n.on, n.velocity));
 }
 /** The page goes (clap.gui destroy): what it held is let go at the next process — its releases would never come. */
 pub(crate) unsafe extern "C" fn page_gone(p: *const clap_plugin) {
-    let s = inst(p);
-    s.page_offs[0] |= s.page_held[0];
-    s.page_offs[1] |= s.page_held[1];
-    if (s.page_offs[0] | s.page_offs[1]) != 0 && !s.host.is_null() {
+    let s = front(p);
+    if release_page_held(s) && !s.host.is_null() {
         ((*s.host).request_process)(s.host);
     }
 }
 
 /** Ask the host to call params.flush soon (clap.params request_flush): what the page did reaches it even while it does not
  *  process (a stopped transport, a sleeping device). */
-pub(crate) unsafe fn request_flush(s: &mut Inst) {
+pub(crate) unsafe fn request_flush(s: &mut Front) {
     if s.host.is_null() {
         return;
     }
@@ -276,7 +223,7 @@ pub(crate) unsafe fn request_flush(s: &mut Inst) {
     }
 }
 /** Tell the host every value may have changed (clap.params rescan, CLAP_PARAM_RESCAN_VALUES): after a state was loaded. */
-pub(crate) unsafe fn rescan_values(s: &mut Inst) {
+pub(crate) unsafe fn rescan_values(s: &mut Front) {
     if s.host.is_null() {
         return;
     }

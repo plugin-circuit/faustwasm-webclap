@@ -50,14 +50,29 @@ Rust is needed to make a plugin. Its modules (`adapter/src/`), one each:
 | `lib.rs` | the crate: `no_std`, the panic handler, the modules |
 | `faust.rs`, `maths.rs` | the two Faust modules it calls; the maths they import from it |
 | `config.rs` | the config block: what the build wrote of the patch, read where it lies |
-| `alloc.rs` | `malloc` / `free` (the Faust modules' memory and the plugin's) |
+| `alloc.rs` | `malloc` / `free` (the Faust modules' memory and the plugin's); wasi-libc's in the threaded build |
 | `clap.rs` | CLAP's C ABI, the part used (structs as the headers declare them) |
 | `state.rs` | one instance (`Inst`): its voices, values, buffers, what the page did |
+| `one_thread.rs`, `two_threads.rs` | what the main thread's calls and the audio thread's both touch: plain fields, or (the cargo feature `threads`) atomics, queues and the thread exports |
 | `samples.rs`, `notes.rs`, `midi.rs`, `sound.rs`, `transport.rs` | soundfiles; voices (faustwasm's poly-dsp); MIDI onto controls; process; the host's transport onto the sync controls |
 | `ports.rs`, `params.rs`, `save.rs`, `info.rs`, `remote_controls.rs` | the extensions: audio and note ports (a note effect's output: `midi.rs` send_notes); params; state; latency, tail, voice-info, note-name; remote controls |
 | `gui.rs`, `page.rs` | the page: clap.gui (webview, resizable) and clap.webview/3; what the page is told and asks |
 | `presets.rs` | preset discovery and preset-load |
 | `entry.rs` | the factory and `clap_entry` |
+
+**Threaded** (`two_threads.rs`; `compilePlugin`'s `threads`): two instances of the module over one shared memory, the audio
+side on its own.
+
+- *Who owns what.* `Inst` (the voices, the Faust modules' memory, the clock) is the audio side's; `Front` (the host, the
+  page's size, what the page is told) the main side's. Both touch only atomics; the audio side waits for nothing,
+  allocates nothing, calls no libc.
+- *Main to audio.* A state or a preset is written into one of two buffers and taken whole at the next block's (or flush's) start;
+  the main side reads and saves its values from the moment it is loaded. What the page did and its notes are a queue each
+  of one writer and one reader; a release that finds it full is counted, by its key.
+- *Audio to main.* Every param's value (a bargraph's too), its modulation and the transport, an atomic each.
+- *The data once.* wasm-ld makes the adapter's data passive, copied by a start function behind an atomic flag; `samples.ts` adds
+  the tables and the samples the same way. The Faust modules have no data and may have no mutable global (`merge.ts`).
+- *The tail* is measured on the single-threaded build of the same patch.
 
 Checked as one: the package's tests, among them the native clap-validator (`test/native.test.ts`, T2).
 

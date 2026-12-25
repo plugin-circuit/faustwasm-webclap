@@ -266,7 +266,7 @@ pub(crate) const LOG_WARNING: i32 = 2;
 pub(crate) const LOG_ERROR: i32 = 3;
 /** Why something failed, told the host (clap.log, ext/log.h: thread-safe, as is the host's get_extension) — what would
  *  otherwise only be a `false` it cannot explain. `msg` ends in a NUL. A host without clap.log hears nothing. */
-pub(crate) unsafe fn say(s: &Inst, severity: i32, msg: &[u8]) {
+pub(crate) unsafe fn say(s: &Front, severity: i32, msg: &[u8]) {
     let log = ((*s.host).get_extension)(s.host, b"clap.log\0".as_ptr().cast()) as *const clap_host_log;
     if !log.is_null() {
         ((*log).log)(s.host, severity, msg.as_ptr().cast());

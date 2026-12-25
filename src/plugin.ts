@@ -67,6 +67,10 @@ export function isDouble(part: FaustPart): boolean {
 export function adapterIsSingle(adapter: Uint8Array): boolean {
   return exportNames(adapter).includes('faustwasm_webclap_single');
 }
+/** Whether an adapter is a threaded build: a host may run its plugin's process on an instance of its own. */
+export function adapterIsThreaded(adapter: Uint8Array): boolean {
+  return exportNames(adapter).includes('wclap_thread_abi_version');
+}
 export interface PluginInfo {
   /** Its CLAP id, a reverse domain name: `com.example.warm-keys`. */
   id: string;
@@ -666,7 +670,7 @@ export function configure(adapter: Uint8Array, faust: FaustJson, effect: FaustJs
   return end > CFG_LEN ? withData(out, cfg.subarray(CFG_LEN), magic, CFG_TABLES) : out;
 }
 
-/** The plugin: the configured adapter merged with the patch's two Faust modules — one module, no imports; `samples`, the
+/** The plugin: the configured adapter merged with the patch's two Faust modules — one module, no imports (a threaded adapter's: its shared memory and WASI); `samples`, the
  *  "faust" module's soundfiles decoded, carried in it (samples.ts). */
 export function pluginModule(adapter: Uint8Array, faust: FaustPart, effect: FaustPart, info: PluginInfo, samples: PluginSample[] = []): Uint8Array<ArrayBuffer> {
   // (the two Faust modules and the adapter of one precision: their imports and exports are typed by it)

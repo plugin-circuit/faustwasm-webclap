@@ -39,6 +39,15 @@ the adapter's data before the merge (`src/plugin.ts`, `configure`). The merge (`
 of its own, in place of binaryen's `wasm-merge`: no dependencies, and it runs in a browser as in Node. No Rust is
 needed to make a plugin — the built adapter ships with the package.
 
+### Threaded
+
+With the threaded adapters beside the two (`threads: { single, double }`, from `adapter-threads.wasm` and
+`adapter-threads-double.wasm`) the plugin is a threaded WebCLAP: a host may run its `process` on a second instance of the
+module while the main thread reads texts, loads a state or talks to its page. It imports its memory (`env.memory`,
+shared, at most 1 GiB) and a few WASI functions, and exports `_initialize`, wasi-libc's `wasi_thread_start` and the
+`wclap_thread_*` functions a second instance is attached with (`adapter/src/two_threads.rs`); a host without threads
+runs it on one. It sounds the same, is about 14 kB larger, and carries `threadsNotices` instead of `notices` (`…/notices`): wasi-libc is in it.
+
 ## What a plugin has
 
 - **An effect or an instrument.** Voices as the patch declares them (`declare options "[nvoices:N]";` or
@@ -237,11 +246,11 @@ LFO, two macros, 29 params — and four presets); the tests build each (with its
 
 ```
 npm install
-npm run build     # the adapter (cargo, target wasm32-unknown-unknown) and the library → dist/
+npm run build     # the adapter (cargo, targets wasm32-unknown-unknown, wasm32-wasip1-threads) and the library → dist/
 npm test          # against faustwasm, sample for sample
 ```
 
-Rust with `rustup target add wasm32-unknown-unknown`; Node 22 or later.
+Rust with `rustup target add wasm32-unknown-unknown wasm32-wasip1-threads`; Node 22 or later.
 
 ## Licence
 

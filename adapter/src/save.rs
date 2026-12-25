@@ -9,7 +9,7 @@ use crate::*;
 // the state: "FCS1", how many controls, each its CLAP id and its value — the controls where the hand left them, found
 // again by their id when the patch changed (a control added, removed or moved keeps or drops its own value)
 pub(crate) unsafe extern "C" fn state_save(p: *const clap_plugin, stream: *const clap_ostream) -> bool {
-    let s = inst(p);
+    let s = front(p);
     // (the controls: a bargraph is the patch's to tell, not a setting)
     let n = controls();
     let mut head = [0u8; 8];
@@ -26,7 +26,7 @@ pub(crate) unsafe extern "C" fn state_save(p: *const clap_plugin, stream: *const
         }
         let mut b = [0u8; 12];
         b[..4].copy_from_slice(&param_id(i).to_le_bytes());
-        b[4..].copy_from_slice(&s.values[i].to_le_bytes());
+        b[4..].copy_from_slice(&value_of(s, i).to_le_bytes());
         if !write_all(stream, b.as_ptr(), 12) {
             return false;
         }
@@ -57,7 +57,7 @@ pub(crate) unsafe fn read_all(stream: *const clap_istream, to: *mut u8, len: usi
     true
 }
 pub(crate) unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istream) -> bool {
-    let s = inst(p);
+    let s = front(p);
     let mut head = [0u8; 8];
     if !read_all(stream, head.as_mut_ptr(), 8) || &head[..4] != b"FCS1" {
         say(s, LOG_ERROR, b"faustwasm-webclap: state: not a state of this plugin (no FCS1 head) - the settings stay as they are\0");
@@ -93,13 +93,15 @@ pub(crate) unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const
         }
         k += 1;
     }
+    begin_load(s);
     let mut i = 0;
     while i < params() {
         if given[i] != 0 {
-            apply(s, i, next[i]);
+            load(s, i, next[i]);
         }
         i += 1;
     }
+    end_load(s);
     taken(next, given);
     // (the values changed without the host's doing: it reads them again — its lanes and its knobs show the state's)
     rescan_values(s);
